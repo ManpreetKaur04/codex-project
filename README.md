@@ -36,7 +36,7 @@ Details are in [NOTES.md](NOTES.md).
 After installing dependencies, run:
 
 ```bash
-python -m pytest -q
+.venv/bin/python -m pytest -q
 ```
 
 ## One thing to improve

@@ -33,7 +33,7 @@ Details are in [NOTES.md](NOTES.md).
 
 ## Tests
 
-After installing dependencies, run:
+After running `./run.sh` once, run:
 
 ```bash
 .venv/bin/python -m pytest -q

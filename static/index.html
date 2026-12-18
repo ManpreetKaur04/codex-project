@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Service usage · Operations</title>
+  <style>
+    :root { color-scheme: light; font: 15px/1.5 system-ui, sans-serif; color: #17252b; background: #f2f5f4; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { background: #12343b; color: white; padding: 26px max(22px, calc((100vw - 1120px)/2)); }
+    header p { margin: 4px 0 0; color: #bfdbd8; }
+    main { max-width: 1120px; margin: 24px auto; padding: 0 20px 48px; }
+    .panel { background: white; border: 1px solid #dce5e2; border-radius: 12px; padding: 18px; margin-bottom: 18px; }
+    .filters { display: flex; align-items: end; gap: 14px; flex-wrap: wrap; }
+    label { display: grid; gap: 5px; color: #4d6164; font-size: 13px; }
+    input, select { font: inherit; border: 1px solid #cbd8d5; border-radius: 7px; padding: 8px 10px; background: white; color: #17252b; }
+    button { border: 0; border-radius: 7px; padding: 9px 15px; color: white; background: #126b61; font: inherit; cursor: pointer; }
+    h2 { font-size: 18px; margin: 0 0 12px; }
+    .hint { margin: 0 0 13px; color: #647779; font-size: 13px; }
+    .alert { background: #fff3df; border-color: #edc478; color: #653c00; }
+    .alert strong { display: block; }
+    .alert p { margin: 4px 0 0; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 680px; }
+    th, td { text-align: left; padding: 10px 9px; border-bottom: 1px solid #e6ecea; }
+    th { color: #5b6d6d; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    tr:last-child td { border-bottom: 0; }
+    .worse { color: #aa3c17; font-weight: 650; }
+    details summary { cursor: pointer; font-weight: 650; }
+    .fixes { padding-left: 20px; }
+    .status { color: #647779; min-height: 1.5em; }
+    @media (max-width: 620px) { header { padding: 20px; } main { margin-top: 14px; padding: 0 12px 30px; } .panel { padding: 14px; } }
+  </style>
+</head>
+<body>
+  <header><h1>Service usage</h1><p>A quick read on reliability, latency, and spend.</p></header>
+  <main>
+    <section class="panel filters" aria-label="Dashboard filters">
+      <label>Service<select id="service"><option value="">All services</option></select></label>
+      <label>Cost from<input id="start" type="date"></label>
+      <label>Cost through<input id="end" type="date"></label>
+      <button id="apply">Update dashboard</button>
+    </section>
+    <p class="status" id="status" role="status"></p>
+    <section id="alerts" aria-live="polite"></section>
+    <section class="panel">
+      <h2>Reliability and latency change</h2>
+      <p class="hint" id="window"></p>
+      <div class="table-wrap"><table><thead><tr><th>Service</th><th>Error rate · latest 7d</th><th>Error rate · previous 7d</th><th>p95 · latest 7d</th><th>p95 · previous 7d</th><th>Status</th></tr></thead><tbody id="comparison"></tbody></table></div>
+    </section>
+    <section class="panel">
+      <h2>Cost by service</h2><p class="hint" id="cost-window"></p>
+      <div class="table-wrap"><table><thead><tr><th>Service</th><th>Total cost (USD)</th></tr></thead><tbody id="costs"></tbody></table></div>
+    </section>
+    <section class="panel"><details><summary>Data cleaning changes</summary><ul class="fixes" id="fixes"></ul></details></section>
+  </main>
+  <script>
+    const serviceSelect = document.querySelector('#service');
+    const startInput = document.querySelector('#start');
+    const endInput = document.querySelector('#end');
+    const comparisonBody = document.querySelector('#comparison');
+    const costBody = document.querySelector('#costs');
+    const pct = value => value == null ? '—' : `${(value * 100).toFixed(2)}%`;
+    const latency = value => value == null ? '—' : `${value.toFixed(0)} ms`;
+    const usd = value => `$${value.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
+    function cell(row, value, className = '') { const td = row.insertCell(); td.textContent = value; if (className) td.className = className; return td; }
+    async function update() {
+      const status = document.querySelector('#status');
+      status.textContent = 'Loading…';
+      const params = new URLSearchParams();
+      if (startInput.value) params.set('start_date', startInput.value);
+      if (endInput.value) params.set('end_date', endInput.value);
+      if (serviceSelect.value) params.set('service', serviceSelect.value);
+      try {
+        const response = await fetch(`/api/summary?${params}`);
+        if (!response.ok) throw new Error((await response.json()).detail || 'Could not load dashboard');
+        const data = await response.json();
+        if (!serviceSelect.dataset.loaded) {
+          [...new Set(data.records.map(r => r.service))].sort().forEach(name => {
+            const option = document.createElement('option'); option.value = name; option.textContent = name; serviceSelect.append(option);
+          });
+          serviceSelect.dataset.loaded = 'true';
+          if (!startInput.value) startInput.value = data.cost_period.start;
+          if (!endInput.value) endInput.value = data.cost_period.end;
+          return update();
+        }
+        const w = data.comparison_window;
+        document.querySelector('#window').textContent = `Latest: ${w.latest_start} to ${w.latest_end} · Previous: ${w.previous_start} to ${w.previous_end}`;
+        document.querySelector('#cost-window').textContent = `Selected period: ${data.cost_period.start} to ${data.cost_period.end}. Missing costs are excluded.`;
+        comparisonBody.replaceChildren();
+        data.comparison.forEach(item => {
+          const tr = comparisonBody.insertRow();
+          const worse = item.alert;
+          cell(tr, item.service); cell(tr, pct(item.error_rate.latest_7_days), item.error_rate.worsened_over_50_percent ? 'worse' : '');
+          cell(tr, pct(item.error_rate.previous_7_days)); cell(tr, latency(item.p95_ms.latest_7_days), item.p95_ms.worsened_over_50_percent ? 'worse' : '');
+          cell(tr, latency(item.p95_ms.previous_7_days)); cell(tr, worse ? 'Worsening' : 'No >50% increase', worse ? 'worse' : '');
+        });
+        costBody.replaceChildren();
+        data.cost_by_service.forEach(item => { const tr = costBody.insertRow(); cell(tr, item.service); cell(tr, usd(item.total_cost_usd)); });
+        const alertBox = document.querySelector('#alerts'); alertBox.replaceChildren();
+        const alerts = data.comparison.filter(item => item.alert);
+        if (alerts.length) {
+          const section = document.createElement('section'); section.className = 'panel alert';
+          const strong = document.createElement('strong'); strong.textContent = 'Needs a look'; section.append(strong);
+          alerts.forEach(item => {
+            const p = document.createElement('p');
+            const metrics = [item.error_rate.worsened_over_50_percent && 'error rate', item.p95_ms.worsened_over_50_percent && 'p95 latency'].filter(Boolean).join(' and ');
+            p.textContent = `${item.service}: ${metrics} increased by more than 50% versus the prior week.`; section.append(p);
+          });
+          alertBox.append(section);
+        }
+        const fixes = document.querySelector('#fixes'); fixes.replaceChildren();
+        data.fixes.forEach(fix => { const li = document.createElement('li'); li.textContent = `${fix.date ? `${fix.date} · ` : ''}${fix.details}`; fixes.append(li); });
+        status.textContent = `${data.records.length} cleaned records in selected scope.`;
+      } catch (error) { status.textContent = error.message; }
+    }
+    document.querySelector('#apply').addEventListener('click', update);
+    update();
+  </script>
+</body>
+</html>

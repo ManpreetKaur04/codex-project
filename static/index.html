@@ -15,7 +15,6 @@
     .filters { display: flex; align-items: end; gap: 14px; flex-wrap: wrap; }
     label { display: grid; gap: 5px; color: #4d6164; font-size: 13px; }
     input, select { font: inherit; border: 1px solid #cbd8d5; border-radius: 7px; padding: 8px 10px; background: white; color: #17252b; }
-    button { border: 0; border-radius: 7px; padding: 9px 15px; color: white; background: #126b61; font: inherit; cursor: pointer; }
     h2 { font-size: 18px; margin: 0 0 12px; }
     .hint { margin: 0 0 13px; color: #647779; font-size: 13px; }
     .alert { background: #fff3df; border-color: #edc478; color: #653c00; }
@@ -30,7 +29,14 @@
     details summary { cursor: pointer; font-weight: 650; }
     .fixes { padding-left: 20px; }
     .status { color: #647779; min-height: 1.5em; }
-    @media (max-width: 620px) { header { padding: 20px; } main { margin-top: 14px; padding: 0 12px 30px; } .panel { padding: 14px; } }
+    .tabs { display: flex; gap: 6px; border-bottom: 1px solid #dce5e2; margin-bottom: 18px; }
+    .tab { border: 0; background: transparent; color: #526568; padding: 10px 15px; font: inherit; cursor: pointer; border-bottom: 3px solid transparent; }
+    .tab[aria-selected="true"] { color: #126b61; border-bottom-color: #126b61; font-weight: 650; }
+    [hidden] { display: none !important; }
+    .chart-panel { min-height: 300px; }
+    .chart-box { position: relative; height: 300px; width: 100%; }
+    #cost-chart-box { height: max(300px, calc(var(--bar-count, 8) * 45px)); }
+    @media (max-width: 620px) { header { padding: 20px; } main { margin-top: 14px; padding: 0 12px 30px; } .panel { padding: 14px; } .chart-box { height: 280px; } }
   </style>
 </head>
 <body>
@@ -38,84 +44,218 @@
   <main>
     <section class="panel filters" aria-label="Dashboard filters">
       <label>Service<select id="service"><option value="">All services</option></select></label>
-      <label>Cost from<input id="start" type="date"></label>
-      <label>Cost through<input id="end" type="date"></label>
-      <button id="apply">Update dashboard</button>
+      <label>From<input id="start" type="date"></label>
+      <label>Through<input id="end" type="date"></label>
     </section>
     <p class="status" id="status" role="status"></p>
-    <section id="alerts" aria-live="polite"></section>
-    <section class="panel">
-      <h2>Reliability and latency change</h2>
-      <p class="hint" id="window"></p>
-      <div class="table-wrap"><table><thead><tr><th>Service</th><th>Error rate · latest 7d</th><th>Error rate · previous 7d</th><th>p95 · latest 7d</th><th>p95 · previous 7d</th><th>Status</th></tr></thead><tbody id="comparison"></tbody></table></div>
+    <nav class="tabs" role="tablist" aria-label="Dashboard views">
+      <button class="tab" id="tab-overview" role="tab" aria-selected="true" aria-controls="overview">Overview</button>
+      <button class="tab" id="tab-trends" role="tab" aria-selected="false" aria-controls="trends">Trends</button>
+      <button class="tab" id="tab-cost" role="tab" aria-selected="false" aria-controls="cost-view">Cost</button>
+    </nav>
+
+    <section id="overview" role="tabpanel" aria-labelledby="tab-overview">
+      <section id="alerts" aria-live="polite"></section>
+      <section class="panel">
+        <h2>Reliability and latency change</h2>
+        <p class="hint" id="window"></p>
+        <div class="table-wrap"><table><thead><tr><th>Service</th><th>Error rate · latest 7d</th><th>Error rate · previous 7d</th><th>p95 · latest 7d</th><th>p95 · previous 7d</th><th>Status</th></tr></thead><tbody id="comparison"></tbody></table></div>
+      </section>
+      <section class="panel">
+        <h2>Cost by service</h2><p class="hint" id="cost-window"></p>
+        <div class="table-wrap"><table><thead><tr><th>Service</th><th>Total cost (USD)</th></tr></thead><tbody id="costs"></tbody></table></div>
+      </section>
+      <section class="panel"><details><summary>Data cleaning changes</summary><ul class="fixes" id="fixes"></ul></details></section>
     </section>
-    <section class="panel">
-      <h2>Cost by service</h2><p class="hint" id="cost-window"></p>
-      <div class="table-wrap"><table><thead><tr><th>Service</th><th>Total cost (USD)</th></tr></thead><tbody id="costs"></tbody></table></div>
+
+    <section id="trends" role="tabpanel" aria-labelledby="tab-trends" hidden>
+      <section class="panel chart-panel"><h2>Daily error rate</h2><p class="hint" id="error-chart-hint"></p><div class="chart-box"><canvas id="error-chart" aria-label="Daily error rate by service"></canvas></div></section>
+      <section class="panel chart-panel"><h2>Daily p95 latency</h2><p class="hint" id="latency-chart-hint"></p><div class="chart-box"><canvas id="latency-chart" aria-label="Daily p95 latency by service"></canvas></div></section>
     </section>
-    <section class="panel"><details><summary>Data cleaning changes</summary><ul class="fixes" id="fixes"></ul></details></section>
+
+    <section id="cost-view" role="tabpanel" aria-labelledby="tab-cost" hidden>
+      <section class="panel chart-panel"><h2>Cost by service</h2><p class="hint" id="cost-chart-hint"></p><div class="chart-box" id="cost-chart-box"><canvas id="cost-chart" aria-label="Cost by service, highest first"></canvas></div></section>
+    </section>
   </main>
+  <script src="/static/chart.umd.min.js"></script>
   <script>
     const serviceSelect = document.querySelector('#service');
     const startInput = document.querySelector('#start');
     const endInput = document.querySelector('#end');
     const comparisonBody = document.querySelector('#comparison');
     const costBody = document.querySelector('#costs');
+    const chartPalette = ['#147d72', '#de7c28', '#6277b8', '#b54e57', '#8c6bb1', '#5595a5', '#789447', '#c15d9a'];
+    let requestId = 0;
+    let errorChart, latencyChart, costChart;
     const pct = value => value == null ? '—' : `${(value * 100).toFixed(2)}%`;
     const latency = value => value == null ? '—' : `${value.toFixed(0)} ms`;
     const usd = value => `$${value.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
     function cell(row, value, className = '') { const td = row.insertCell(); td.textContent = value; if (className) td.className = className; return td; }
-    async function update() {
-      const status = document.querySelector('#status');
-      status.textContent = 'Loading…';
+    function apiUrl({includeService}) {
       const params = new URLSearchParams();
       if (startInput.value) params.set('start_date', startInput.value);
       if (endInput.value) params.set('end_date', endInput.value);
-      if (serviceSelect.value) params.set('service', serviceSelect.value);
+      if (includeService && serviceSelect.value) params.set('service', serviceSelect.value);
+      return `/api/summary?${params}`;
+    }
+    async function fetchSummary(options) {
+      const response = await fetch(apiUrl(options));
+      if (!response.ok) {
+        const body = await response.json();
+        throw new Error(body.detail || 'Could not load dashboard');
+      }
+      return response.json();
+    }
+    function formatTooltip(context, formatter) {
+      const value = context.parsed.y;
+      return `${context.dataset.label}: ${formatter(value)}`;
+    }
+    function lineOptions(formatter, axisTitle) {
+      return {
+        responsive: true, maintainAspectRatio: false, interaction: {mode: 'nearest', intersect: false},
+        plugins: {
+          legend: {position: 'bottom'},
+          tooltip: {callbacks: {title: items => items[0]?.label || '', label: context => formatTooltip(context, formatter)}},
+        },
+        scales: {
+          x: {title: {display: true, text: 'Date'}, ticks: {maxRotation: 0, autoSkip: true, maxTicksLimit: 12}},
+          y: {beginAtZero: true, title: {display: true, text: axisTitle}, ticks: {callback: formatter}},
+        },
+      };
+    }
+    function makeLineDatasets(records, comparison, metric, selectedService) {
+      const byService = new Map();
+      records.forEach(row => {
+        if (!byService.has(row.service)) byService.set(row.service, new Map());
+        const val = metric === 'error_rate' ? row.errors / row.requests : row.p95_ms;
+        byService.get(row.service).set(row.date, val == null ? null : val);
+      });
+      const dates = [...new Set(records.map(row => row.date))].sort();
+      const alerts = new Set(comparison.filter(row => row.alert).map(row => row.service));
+      const highlight = selectedService ? new Set([selectedService]) : alerts;
+      return [...byService.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, daily], index) => {
+        const color = chartPalette[index % chartPalette.length];
+        const active = highlight.has(name);
+        return {
+          label: name,
+          data: dates.map(day => daily.has(day) ? daily.get(day) : null),
+          borderColor: active ? color : '#c8d0d1',
+          backgroundColor: active ? color : '#c8d0d1',
+          borderWidth: active ? 2.5 : 1.5,
+          pointRadius: active ? 2.5 : 1.5,
+          pointHoverRadius: 6,
+          pointHitRadius: 9,
+          tension: 0.2,
+          spanGaps: false,
+        };
+      });
+    }
+    function renderTrends(data) {
+      const dates = [...new Set(data.records.map(row => row.date))].sort();
+      const selected = serviceSelect.value;
+      const alerts = data.comparison.filter(row => row.alert).map(row => row.service);
+      const focus = selected || (alerts.length ? alerts.join(', ') : 'no service flagged');
+      const hint = `Selected dates: ${dates[0] || data.cost_period.start} to ${dates.at(-1) || data.cost_period.end}. Highlighted: ${focus}; other services are dimmed.`;
+      document.querySelector('#error-chart-hint').textContent = hint;
+      document.querySelector('#latency-chart-hint').textContent = `Missing p95 values are shown as gaps. ${hint}`;
+      const labels = dates;
+      errorChart?.destroy(); latencyChart?.destroy();
+      errorChart = new Chart(document.querySelector('#error-chart'), {
+        type: 'line', data: {labels, datasets: makeLineDatasets(data.records, data.comparison, 'error_rate', selected)},
+        options: lineOptions(value => value == null ? '' : `${(value * 100).toFixed(2)}%`, 'Error rate'),
+      });
+      latencyChart = new Chart(document.querySelector('#latency-chart'), {
+        type: 'line', data: {labels, datasets: makeLineDatasets(data.records, data.comparison, 'p95_ms', selected)},
+        options: lineOptions(value => value == null ? '' : `${value.toFixed(0)} ms`, 'p95 latency (ms)'),
+      });
+    }
+    function renderCostChart(data) {
+      const costs = [...data.cost_by_service].sort((a, b) => b.total_cost_usd - a.total_cost_usd);
+      document.querySelector('#cost-chart-hint').textContent = `Selected period: ${data.cost_period.start} to ${data.cost_period.end}. Missing costs are excluded.`;
+      document.querySelector('#cost-chart-box').style.setProperty('--bar-count', Math.max(costs.length, 1));
+      costChart?.destroy();
+      costChart = new Chart(document.querySelector('#cost-chart'), {
+        type: 'bar',
+        data: {labels: costs.map(row => row.service), datasets: [{
+          label: 'Total cost', data: costs.map(row => row.total_cost_usd),
+          backgroundColor: '#147d72', borderRadius: 5, barThickness: 22,
+        }]},
+        options: {
+          indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+          plugins: {legend: {display: false}, tooltip: {callbacks: {label: context => usd(context.parsed.x)}}},
+          scales: {x: {beginAtZero: true, title: {display: true, text: 'Cost (USD)'}, ticks: {callback: value => usd(Number(value))}}, y: {grid: {display: false}}},
+        },
+      });
+    }
+    function renderOverview(data) {
+      const w = data.comparison_window;
+      document.querySelector('#window').textContent = `Latest: ${w.latest_start} to ${w.latest_end} · Previous: ${w.previous_start} to ${w.previous_end}`;
+      document.querySelector('#cost-window').textContent = `Selected period: ${data.cost_period.start} to ${data.cost_period.end}. Missing costs are excluded.`;
+      comparisonBody.replaceChildren();
+      data.comparison.forEach(item => {
+        const tr = comparisonBody.insertRow();
+        const worse = item.alert;
+        cell(tr, item.service); cell(tr, pct(item.error_rate.latest_7_days), item.error_rate.worsened_over_50_percent ? 'worse' : '');
+        cell(tr, pct(item.error_rate.previous_7_days)); cell(tr, latency(item.p95_ms.latest_7_days), item.p95_ms.worsened_over_50_percent ? 'worse' : '');
+        cell(tr, latency(item.p95_ms.previous_7_days)); cell(tr, worse ? 'Worsening' : 'No >50% increase', worse ? 'worse' : '');
+      });
+      costBody.replaceChildren();
+      data.cost_by_service.forEach(item => { const tr = costBody.insertRow(); cell(tr, item.service); cell(tr, usd(item.total_cost_usd)); });
+      const alertBox = document.querySelector('#alerts'); alertBox.replaceChildren();
+      const alerts = data.comparison.filter(item => item.alert);
+      if (alerts.length) {
+        const section = document.createElement('section'); section.className = 'panel alert';
+        const strong = document.createElement('strong'); strong.textContent = 'Needs a look'; section.append(strong);
+        alerts.forEach(item => {
+          const p = document.createElement('p');
+          const metrics = [item.error_rate.worsened_over_50_percent && 'error rate', item.p95_ms.worsened_over_50_percent && 'p95 latency'].filter(Boolean).join(' and ');
+          p.textContent = `${item.service}: ${metrics} increased by more than 50% versus the prior week.`; section.append(p);
+        });
+        alertBox.append(section);
+      }
+      const fixes = document.querySelector('#fixes'); fixes.replaceChildren();
+      data.fixes.forEach(fix => { const li = document.createElement('li'); li.textContent = `${fix.date ? `${fix.date} · ` : ''}${fix.details}`; fixes.append(li); });
+    }
+    async function update() {
+      const currentRequest = ++requestId;
+      const status = document.querySelector('#status');
+      status.textContent = 'Loading…';
       try {
-        const response = await fetch(`/api/summary?${params}`);
-        if (!response.ok) throw new Error((await response.json()).detail || 'Could not load dashboard');
-        const data = await response.json();
+        const [overviewData, trendsData] = await Promise.all([
+          fetchSummary({includeService: true}),
+          fetchSummary({includeService: false}),
+        ]);
+        if (currentRequest !== requestId) return;
         if (!serviceSelect.dataset.loaded) {
-          [...new Set(data.records.map(r => r.service))].sort().forEach(name => {
+          [...new Set(overviewData.records.map(row => row.service))].sort().forEach(name => {
             const option = document.createElement('option'); option.value = name; option.textContent = name; serviceSelect.append(option);
           });
           serviceSelect.dataset.loaded = 'true';
-          if (!startInput.value) startInput.value = data.cost_period.start;
-          if (!endInput.value) endInput.value = data.cost_period.end;
+          if (!startInput.value) startInput.value = overviewData.cost_period.start;
+          if (!endInput.value) endInput.value = overviewData.cost_period.end;
           return update();
         }
-        const w = data.comparison_window;
-        document.querySelector('#window').textContent = `Latest: ${w.latest_start} to ${w.latest_end} · Previous: ${w.previous_start} to ${w.previous_end}`;
-        document.querySelector('#cost-window').textContent = `Selected period: ${data.cost_period.start} to ${data.cost_period.end}. Missing costs are excluded.`;
-        comparisonBody.replaceChildren();
-        data.comparison.forEach(item => {
-          const tr = comparisonBody.insertRow();
-          const worse = item.alert;
-          cell(tr, item.service); cell(tr, pct(item.error_rate.latest_7_days), item.error_rate.worsened_over_50_percent ? 'worse' : '');
-          cell(tr, pct(item.error_rate.previous_7_days)); cell(tr, latency(item.p95_ms.latest_7_days), item.p95_ms.worsened_over_50_percent ? 'worse' : '');
-          cell(tr, latency(item.p95_ms.previous_7_days)); cell(tr, worse ? 'Worsening' : 'No >50% increase', worse ? 'worse' : '');
-        });
-        costBody.replaceChildren();
-        data.cost_by_service.forEach(item => { const tr = costBody.insertRow(); cell(tr, item.service); cell(tr, usd(item.total_cost_usd)); });
-        const alertBox = document.querySelector('#alerts'); alertBox.replaceChildren();
-        const alerts = data.comparison.filter(item => item.alert);
-        if (alerts.length) {
-          const section = document.createElement('section'); section.className = 'panel alert';
-          const strong = document.createElement('strong'); strong.textContent = 'Needs a look'; section.append(strong);
-          alerts.forEach(item => {
-            const p = document.createElement('p');
-            const metrics = [item.error_rate.worsened_over_50_percent && 'error rate', item.p95_ms.worsened_over_50_percent && 'p95 latency'].filter(Boolean).join(' and ');
-            p.textContent = `${item.service}: ${metrics} increased by more than 50% versus the prior week.`; section.append(p);
-          });
-          alertBox.append(section);
-        }
-        const fixes = document.querySelector('#fixes'); fixes.replaceChildren();
-        data.fixes.forEach(fix => { const li = document.createElement('li'); li.textContent = `${fix.date ? `${fix.date} · ` : ''}${fix.details}`; fixes.append(li); });
-        status.textContent = `${data.records.length} cleaned records in selected scope.`;
-      } catch (error) { status.textContent = error.message; }
+        renderOverview(overviewData);
+        renderTrends(trendsData);
+        renderCostChart(overviewData);
+        status.textContent = `${overviewData.records.length} cleaned records in selected scope.`;
+      } catch (error) {
+        if (currentRequest === requestId) status.textContent = error.message;
+      }
     }
-    document.querySelector('#apply').addEventListener('click', update);
+    function activateTab(button) {
+      document.querySelectorAll('[role="tab"]').forEach(tab => {
+        const selected = tab === button;
+        tab.setAttribute('aria-selected', String(selected));
+        document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
+      });
+      if (button.id === 'tab-trends') { errorChart?.resize(); latencyChart?.resize(); }
+      if (button.id === 'tab-cost') costChart?.resize();
+    }
+    document.querySelectorAll('[role="tab"]').forEach(tab => tab.addEventListener('click', () => activateTab(tab)));
+    serviceSelect.addEventListener('change', update);
+    startInput.addEventListener('change', update);
+    endInput.addEventListener('change', update);
     update();
   </script>
 </body>

@@ -7,12 +7,14 @@ from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from cleaning import load_cleaned_records
 
 
 app = FastAPI(title="Service Usage Dashboard")
 STATIC_DIR = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 def _mean(values: list[float | int]) -> float | None:

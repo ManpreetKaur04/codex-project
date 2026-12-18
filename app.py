@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -22,8 +22,8 @@ def _mean(values: list[float | int]) -> float | None:
 def build_summary(
     records: list[dict[str, Any]],
     fixes: list[dict[str, Any]],
-    start_date: date | None = None,
-    end_date: date | None = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
     service: str | None = None,
 ) -> dict[str, Any]:
     all_dates = [date.fromisoformat(row["date"]) for row in records]
@@ -100,9 +100,9 @@ def dashboard() -> FileResponse:
 
 @app.get("/api/summary")
 def summary(
-    start_date: date | None = Query(default=None),
-    end_date: date | None = Query(default=None),
-    service: str | None = Query(default=None),
+    start_date: Optional[date] = Query(default=None),
+    end_date: Optional[date] = Query(default=None),
+    service: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
     if start_date and end_date and start_date > end_date:
         raise HTTPException(status_code=422, detail="start_date must be on or before end_date")

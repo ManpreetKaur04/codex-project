@@ -2,6 +2,8 @@
 
 A small operations dashboard for 30 days of service usage. It shows per-service error rate and p95 latency for the latest seven days compared with the previous seven, plus total cost for a selected date range. It highlights services where either rate/latency is more than 50% higher than the previous week.
 
+Requires Python 3.9+
+
 ## Run it
 
 From the project directory:

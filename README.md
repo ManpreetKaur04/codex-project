@@ -19,12 +19,17 @@ The script creates `.venv`, installs `requirements.txt`, and starts the app at <
 `cleaning.py` returns cleaned records and an audit list. The audit list is available in the dashboard and the `/api/summary` response.
 
 - One exact duplicate (`payments-api`, 2026-10-12) is dropped.
-- The anomalous `Payments-API` row on 2026-10-19 is relabeled `web-gateway`, matching its metrics and filling that service's missing day.
-- The negative search cost on 2026-10-09 is set to `null`; the record remains and its cost is excluded from totals.
+- Any negative cost is set to `null`; the record remains and its cost is excluded from totals.
+- The `Payments-API` row on 2026-10-19 is relabeled `web-gateway`, because its numbers match web-gateway's and web-gateway has no other row that day. This runs before service names are lowercased.
+- Service names are lowercased.
 - Missing `p95_ms` values remain `null` and are skipped in latency averages.
 - Records are sorted by date.
 
 The comparisons use sums of errors divided by sums of requests for each seven-day window. Latency is the mean of available daily p95 values in each window. Cost totals ignore missing values. The comparison window is based on the latest date in the data; the date controls apply to cost totals.
+
+## How I used Codex
+
+Details are in [NOTES.md](NOTES.md).
 
 ## Tests
 
@@ -36,4 +41,4 @@ python -m pytest -q
 
 ## One thing to improve
 
-The latency comparison averages daily p95 values. If raw request-level latency histograms were available, aggregating those would produce a more representative weekly p95.
+I'd add a check for missing days and unknown service names. Web-gateway's missing 19 October was found by counting rows by hand; the code never noticed. A missing day silently turns a 7-day figure into six days, and a typo like "paymnts-api" would appear as a ninth service. I'd flag these on the page, not guess, so the lead knows what to trust.
